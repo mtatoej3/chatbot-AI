@@ -1,0 +1,12 @@
+# Contesto di build dei servizi Python = radice del repository
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+**/.venv
+frontend
+e2e
+backups
+.env
+deploy/.env.*
+.git

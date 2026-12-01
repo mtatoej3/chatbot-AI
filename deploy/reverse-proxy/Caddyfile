@@ -1,0 +1,26 @@
+# HTTPS davanti alla piattaforma (certificati Let's Encrypt automatici).
+# Il frontend (nginx) serve la UI e inoltra /api al gateway.
+{
+	email {$ACME_EMAIL}
+}
+
+{$DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	request_body {
+		max_size 210MB
+	}
+
+	# Le risposte SSE (chat in streaming) vanno inoltrate senza buffering
+	reverse_proxy frontend:80 {
+		flush_interval -1
+	}
+}

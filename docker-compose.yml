@@ -1,0 +1,169 @@
+# Piattaforma AI Native — 7 servizi applicativi + PostgreSQL (pgvector), RabbitMQ, Ollama.
+# Avvio:  cp .env.example .env  (impostare i segreti)  &&  docker compose up -d --build
+# Solo frontend e gateway pubblicano porte; tutto il resto resta sulla rete interna (RNF-05).
+name: piattaforma-ai
+
+x-python-service: &python-service
+  restart: unless-stopped
+  networks: [backend]
+  logging:
+    driver: json-file
+    options: { max-size: "20m", max-file: "5" }
+
+services:
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    ports: ["${FRONTEND_BIND:-80}:80"]
+    depends_on:
+      gateway: { condition: service_healthy }
+    networks: [edge]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  gateway:
+    <<: *python-service
+    build: { context: ., dockerfile: services/gateway/Dockerfile }
+    ports: ["${GATEWAY_BIND:-8000}:8000"]
+    networks: [edge, backend]
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?impostare JWT_SECRET nel file .env}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-20}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-300}
+      CHAT_RATE_LIMIT_PER_MINUTE: ${CHAT_RATE_LIMIT_PER_MINUTE:-60}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost,http://localhost:5173}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      auth-service: { condition: service_healthy }
+      chat-service: { condition: service_healthy }
+      document-service: { condition: service_healthy }
+      ai-service: { condition: service_healthy }
+
+  auth-service:
+    <<: *python-service
+    build: { context: ., dockerfile: services/auth/Dockerfile }
+    environment:
+      DATABASE_URL: postgresql+asyncpg://auth_svc:${AUTH_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-app}
+      JWT_SECRET: ${JWT_SECRET:?impostare JWT_SECRET nel file .env}
+      ACCESS_TOKEN_MINUTES: ${ACCESS_TOKEN_MINUTES:-15}
+      REFRESH_TOKEN_DAYS: ${REFRESH_TOKEN_DAYS:-7}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  chat-service:
+    <<: *python-service
+    build: { context: ., dockerfile: services/chat/Dockerfile }
+    environment:
+      DATABASE_URL: postgresql+asyncpg://chat_svc:${CHAT_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-app}
+      AI_SERVICE_URL: http://ai-service:8000
+      DOCUMENT_SERVICE_URL: http://document-service:8000
+      RAG_TOP_K: ${RAG_TOP_K:-5}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  document-service:
+    <<: *python-service
+    build: { context: ., dockerfile: services/documents/Dockerfile }
+    volumes: [files:/data/files]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://docs_svc:${DOCS_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-app}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-app}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      AI_SERVICE_URL: http://ai-service:8000
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-20}
+      EMBED_DIM: ${EMBED_DIM:-768}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+
+  ingestion-worker:
+    <<: *python-service
+    build: { context: ., dockerfile: services/ingestion/Dockerfile }
+    volumes: [files:/data/files:ro]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://docs_svc:${DOCS_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-app}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-app}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      AI_SERVICE_URL: http://ai-service:8000
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+      INDEXING_WEBHOOK_URL: ${INDEXING_WEBHOOK_URL:-}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      document-service: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+
+  ai-service:
+    <<: *python-service
+    build: { context: ., dockerfile: services/ai/Dockerfile }
+    environment:
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-llama3.1:8b}
+      OLLAMA_EMBED_MODEL: ${OLLAMA_EMBED_MODEL:-nomic-embed-text}
+      OLLAMA_PULL_ON_START: ${OLLAMA_PULL_ON_START:-true}
+      EMBED_DIM: ${EMBED_DIM:-768}
+      LLM_FAKE: ${LLM_FAKE:-false}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      ollama: { condition: service_started }
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    networks: [backend]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?impostare POSTGRES_PASSWORD nel file .env}
+      POSTGRES_DB: ${POSTGRES_DB:-app}
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:?impostare AUTH_DB_PASSWORD}
+      CHAT_DB_PASSWORD: ${CHAT_DB_PASSWORD:?impostare CHAT_DB_PASSWORD}
+      DOCS_DB_PASSWORD: ${DOCS_DB_PASSWORD:?impostare DOCS_DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/init-db:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    restart: unless-stopped
+    networks: [backend]
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-app}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?impostare RABBITMQ_PASSWORD nel file .env}
+    volumes: [rabbitmq:/var/lib/rabbitmq]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+
+  ollama:
+    image: ollama/ollama
+    restart: unless-stopped
+    networks: [backend]
+    volumes: [ollama:/root/.ollama]
+    environment:
+      OLLAMA_KEEP_ALIVE: 10m
+    # GPU: usare anche docker-compose.gpu.yml (vedi README)
+
+networks:
+  # edge: raggiungibile dall'host tramite le porte pubblicate di frontend e gateway
+  edge: {}
+  # backend: nessuna porta pubblicata; i container restano accessibili solo tra loro
+  backend: {}
+
+volumes:
+  pgdata: {}
+  files: {}
+  ollama: {}
+  rabbitmq: {}

@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "common"
+version = "0.1.0"
+description = "Libreria condivisa: logging JSON, Problem Details, client HTTP interno, paginazione, schemi, sicurezza"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115,<1",
+    "pydantic>=2.7,<3",
+    "httpx>=0.27,<1",
+]
+
+[project.optional-dependencies]
+db = ["sqlalchemy[asyncio]>=2.0,<3", "asyncpg>=0.29"]
+
+[tool.setuptools]
+packages = ["common"]

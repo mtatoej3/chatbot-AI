@@ -1,0 +1,51 @@
+# Override di SVILUPPO, caricato automaticamente da `docker compose up`.
+# - hot reload del codice Python (sorgenti montati nei container)
+# - console di RabbitMQ su http://127.0.0.1:15672 (solo localhost)
+# - nessuna GPU richiesta: il modello indicato in .env gira su CPU
+# Per staging/produzione usare file espliciti (vedi README), che escludono questo override.
+
+x-reload: &reload
+  WATCHFILES_FORCE_POLLING: "true"
+
+services:
+  gateway:
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    volumes:
+      - ./services/gateway/app:/app/app:ro
+      - ./libs/common/common:/venv/lib/python3.12/site-packages/common:ro
+    environment: *reload
+
+  auth-service:
+    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"]
+    volumes:
+      - ./services/auth/app:/app/app:ro
+      - ./services/auth/alembic:/app/alembic:ro
+      - ./libs/common/common:/venv/lib/python3.12/site-packages/common:ro
+    environment: *reload
+
+  chat-service:
+    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"]
+    volumes:
+      - ./services/chat/app:/app/app:ro
+      - ./services/chat/alembic:/app/alembic:ro
+      - ./libs/common/common:/venv/lib/python3.12/site-packages/common:ro
+    environment: *reload
+
+  document-service:
+    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"]
+    volumes:
+      - files:/data/files
+      - ./services/documents/app:/app/app:ro
+      - ./services/documents/alembic:/app/alembic:ro
+      - ./libs/common/common:/venv/lib/python3.12/site-packages/common:ro
+    environment: *reload
+
+  ai-service:
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    volumes:
+      - ./services/ai/app:/app/app:ro
+      - ./libs/common/common:/venv/lib/python3.12/site-packages/common:ro
+    environment: *reload
+
+  rabbitmq:
+    ports: ["127.0.0.1:15672:15672"]
